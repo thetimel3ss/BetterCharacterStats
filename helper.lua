@@ -642,6 +642,9 @@ local function ScanAllTalents()
 						_, _, value = strfind(text, L["Allows (%d+)%% of your Mana regeneration to continue while casting."])
 						if value then
 							BCScache["talents"].casting = BCScache["talents"].casting + tonumber(value)
+							if playerClass == "MAGE" then
+								TalentCache.arcane_meditation = tonumber(value)
+							end
 							waterShield = rank
 						end
 
@@ -1637,6 +1640,17 @@ function BCS:GetHealingPower()
 	return healPower, treebonus, talentHealing
 end
 
+function BCS:GetArcaneMeditationBonus()
+	local casting = TalentCache.arcane_meditation
+	if casting > 0 then
+		local maxMana = UnitManaMax("player")
+		if maxMana > 0 and UnitMana("player") * 100 < maxMana * 35 then
+			return casting * 2
+		end
+	end
+	return 0
+end
+
 function BCS:GetManaRegen()
 	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
 	local _, spirit = UnitStat("player", 5)
@@ -1664,7 +1678,7 @@ function BCS:GetManaRegen()
 		base = base + (base * (tonumber(value) / 100))
 	end
 
-	local casting = BCScache["auras"].casting + BCScache["talents"].casting + BCScache["gear"].casting
+	local casting = BCScache["auras"].casting + BCScache["talents"].casting + BCScache["gear"].casting + BCS:GetArcaneMeditationBonus()
 	local mp5 = BCScache["auras"].mp5 + BCScache["gear"].mp5
 
 	-- Human racial

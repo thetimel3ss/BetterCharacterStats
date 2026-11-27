@@ -9,6 +9,7 @@ L = BCS.L
 -- Inventory debounce: coalesces rapid equipment changes into a single scan
 local inventoryDebounceTimer = 0
 local inventoryDebouncePending = false
+local lastArcaneMeditationBonus = 0
 
 -- Tree of Life aura bonus from other players, your own is calculated in GetHealingPower()
 local aura = .0
@@ -85,6 +86,10 @@ function BCS:OnLoad()
 	BCSFrame:RegisterEvent("PLAYER_AURAS_CHANGED") -- buffs/warrior stances
 	BCSFrame:RegisterEvent("CHAT_MSG_SKILL") -- gaining weapon skill
 	BCSFrame:RegisterEvent("CHAT_MSG_ADDON") -- needed to recieve aura bonuses from other people
+	if playerClass == "MAGE" then
+		BCSFrame:RegisterEvent("UNIT_MANA")
+		BCSFrame:RegisterEvent("UNIT_MAXMANA")
+	end
 	BCS.needUpdate = false
 
 	-- OnUpdate for inventory debounce timer
@@ -161,6 +166,10 @@ function BCS:OnEvent()
 		else
 			BCS.needUpdate = true
 		end
+	elseif (event == "UNIT_MANA" or event == "UNIT_MAXMANA") and arg1 == "player" then
+		if PaperDollFrame:IsVisible() and lastArcaneMeditationBonus ~= BCS:GetArcaneMeditationBonus() then
+			BCS:UpdateStats()
+		end
 	elseif event == "CHARACTER_POINTS_CHANGED" then
 		BCS.needScanTalents = true
 		if PaperDollFrame:IsVisible() then
@@ -203,7 +212,7 @@ function BCS:OnShow()
 		BCS.needScanGear = true
 		BCS.needScanSkills = true
 	end
-	if BCS.needUpdate then
+	if BCS.needUpdate or (playerClass == "MAGE" and lastArcaneMeditationBonus ~= BCS:GetArcaneMeditationBonus()) then
 		BCS.needUpdate = false
 		BCS:UpdateStats()
 	end
@@ -222,6 +231,9 @@ function BCS:UpdateStats()
 
 	-- Run unified scans ONCE before updating stats
 	BCS:RunScans()
+	if playerClass == "MAGE" then
+		lastArcaneMeditationBonus = BCS:GetArcaneMeditationBonus()
+	end
 
 	BCS:UpdatePaperdollStats("PlayerStatFrameLeft", IndexLeft)
 	BCS:UpdatePaperdollStats("PlayerStatFrameRight", IndexRight)
