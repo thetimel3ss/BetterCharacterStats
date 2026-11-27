@@ -644,8 +644,17 @@ local function ScanAllTalents()
 							BCScache["talents"].casting = BCScache["talents"].casting + tonumber(value)
 							if playerClass == "MAGE" then
 								TalentCache.arcane_meditation = tonumber(value)
+							elseif playerClass == "SHAMAN" then
+								waterShield = rank
 							end
-							waterShield = rank
+						end
+
+						if playerClass == "SHAMAN" then
+							_, _, value, value1 = strfind(text, L["While your Water Shield is active, you restore (%d+) Mana every 5 sec, and your total mana regeneration is increased by (%d+%.?%d*)%% for each active Water Shield globe%."])
+							if value then
+								TalentCache.water_shield_mp5 = tonumber(value)
+								TalentCache.water_shield_regen_per_globe = tonumber(value1)
+							end
 						end
 
 						-- ===== HASTE =====
@@ -732,7 +741,10 @@ local function ScanAllTalents()
 
 						elseif playerClass == "MAGE" then
 							-- Arcane Impact
-							_, _, value = strfind(text, L["Increases the critical strike chance of your Arcane Explosion and Arcane Missiles spells by an additional (%d+)%%."])
+							_, _, value = strfind(text, L["Increases the critical strike chance of your Arcane spells by an additional (%d+)%%%."])
+							if not value then
+								_, _, value = strfind(text, L["Increases the critical strike chance of your Arcane Explosion and Arcane Missiles spells by an additional (%d+)%%."])
+							end
 							if value then TalentCache.mage_arcane_spells = TalentCache.mage_arcane_spells + tonumber(value) end
 							-- Incinerate
 							_, _, value = strfind(text, L["Increases the critical strike chance of your Fire Blast and Scorch spells by (%d+)%%."])
@@ -1680,6 +1692,12 @@ function BCS:GetManaRegen()
 
 	local casting = BCScache["auras"].casting + BCScache["talents"].casting + BCScache["gear"].casting + BCS:GetArcaneMeditationBonus()
 	local mp5 = BCScache["auras"].mp5 + BCScache["gear"].mp5
+
+	if TalentCache.water_shield_mp5 > 0 and AuraCache.waterShieldStacks > 0 then
+		local multiplier = 1 + TalentCache.water_shield_regen_per_globe * AuraCache.waterShieldStacks / 100
+		base = base * multiplier
+		mp5 = (mp5 + TalentCache.water_shield_mp5) * multiplier
+	end
 
 	-- Human racial
 	local _, race = UnitRace("player")

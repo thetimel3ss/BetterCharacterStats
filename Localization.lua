@@ -170,6 +170,8 @@ BCS["L"] = {
 
 	-- mage
 	["Increases the critical strike chance of your Arcane Explosion and Arcane Missiles spells by an additional (%d+)%%."] = "Increases the critical strike chance of your Arcane Explosion and Arcane Missiles spells by an additional (%d+)%%.",
+	["Increases the critical strike chance of your Arcane spells by an additional (%d+)%%%."] = "Increases the critical strike chance of your Arcane spells by an additional (%d+)%%%.",
+	["While your Water Shield is active, you restore (%d+) Mana every 5 sec, and your total mana regeneration is increased by (%d+%.?%d*)%% for each active Water Shield globe%."] = "While your Water Shield is active, you restore (%d+) Mana every 5 sec, and your total mana regeneration is increased by (%d+%.?%d*)%% for each active Water Shield globe%.",
 	["Increases the critical strike chance of your Fire Blast and Scorch spells by (%d+)%%."] = "Increases the critical strike chance of your Fire Blast and Scorch spells by (%d+)%%.",
 	["Increases the critical strike chance of your Flamestrike spell by (%d+)%%."] = "Increases the critical strike chance of your Flamestrike spell by (%d+)%%.",
 	["Increases the critical strike chance of your Fire spells by (%d+)%%."] = "Increases the critical strike chance of your Fire spells by (%d+)%%.",
