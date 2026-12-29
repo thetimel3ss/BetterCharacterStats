@@ -82,13 +82,22 @@ local masterOfArms = nil
 local surefooted = nil
 local enhancingTotems = nil
 
--- Item-level cache: stores parsed stats by full item link to avoid re-parsing unchanged items
-local ItemCache = {}
 -- Track currently equipped item links by slot
-local EquippedItems = {}
+local EquippedTooltips = {}
+local PlayerBuffLines = {}
+local PlayerTalents = {}
+local scanRevision = 0
+local auraScanReady = false
+local scanListeners = {}
+local gearSets, gearEnchants = {}, {}
+setmetatable(gearSets, defaultToZero)
+setmetatable(gearEnchants, defaultToZero)
 
 -- Unified gear scanning: parses all equipment ONCE and extracts ALL stats
 local function ScanAllGear()
+	twipe(EquippedTooltips)
+	twipe(gearSets)
+	twipe(gearEnchants)
 	-- Reset all gear cache values
 	for k in pairs(BCScache["gear"]) do BCScache["gear"][k] = 0 end
 
@@ -110,20 +119,27 @@ local function ScanAllGear()
 	for slot = 1, 19 do
 		local itemLink = GetInventoryItemLink("player", slot)
 		if itemLink then
-			-- Check cache using full item link (avoids strfind on cache hit)
-			local cached = ItemCache[itemLink]
-			-- if not cached then
+			local cached
+			local tooltip = { link = itemLink, lines = {} }
+			EquippedTooltips[slot] = tooltip
 				-- Extract item link for SetHyperlink only when not cached
 				local _, _, eqItemLink = strfind(itemLink, "(item:%d+:%d+:%d+:%d+)")
 				if eqItemLink then
 					-- Parse the item and cache it
 					cached = {}
 					BCS_Tooltip:ClearLines()
-					BCS_Tooltip:SetHyperlink(eqItemLink)
+					if slot == 18 then
+						BCS_Tooltip:SetInventoryItem("player", slot)
+						if BCS_Tooltip:NumLines() == 0 then BCS_Tooltip:SetHyperlink(eqItemLink) end
+					else
+						BCS_Tooltip:SetHyperlink(eqItemLink)
+					end
 
-					for line = 1, BCS_Tooltip:NumLines() do
+					tooltip.lineCount = BCS_Tooltip:NumLines()
+					for line = 1, tooltip.lineCount do
 						local text = GetTooltipLine(line)
 						if text then
+							tooltip.lines[line] = text
 							local _, _, value
 
 							-- ===== HIT =====
@@ -159,18 +175,8 @@ local function ScanAllGear()
 								if value then cached.ranged_hit = (cached.ranged_hit or 0) + tonumber(value) end
 							end
 
-							-- ===== RANGED CRIT =====
-							_, _, value = strfind(text, L["Equip: Improves your chance to get a critical strike by (%d)%%."])
-							if value then cached.ranged_crit = (cached.ranged_crit or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["Equip: Improves your chance to get a critical strike with missile weapons by (%d)%%."])
-							if value then cached.ranged_crit = (cached.ranged_crit or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["%+(%d+)%% Critical Strike"])
-							if value then cached.ranged_crit = (cached.ranged_crit or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["+(%d)%% Ranged Crit"])
-							if value then cached.ranged_crit = (cached.ranged_crit or 0) + tonumber(value) end
+							local rangedCrit = BCS:ReadRangedCritLine(text, slot == 18)
+							if rangedCrit then cached.ranged_crit = (cached.ranged_crit or 0) + rangedCrit end
 
 							-- ===== SPELL CRIT =====
 							_, _, value = strfind(text, L["Equip: Improves your chance to get a critical strike with spells by (%d)%%."])
@@ -403,11 +409,15 @@ local function ScanAllGear()
 							end
 						end
 					end
-					ItemCache[itemLink] = cached
 				end
-			-- end
 
 			if cached then
+				tooltip.stats = cached
+				local _, _, enchantId = strfind(itemLink, "item:%d+:(%d+)")
+				if slot == 18 and tonumber(enchantId) == 450 and not cached.ranged_crit then
+					cached.ranged_crit = 2
+					gearEnchants.ranged_crit = 2
+				end
 				-- Add cached values to totals
 				BCScache["gear"].hit = BCScache["gear"].hit + (cached.hit or 0)
 				BCScache["gear"].spell_hit = BCScache["gear"].spell_hit + (cached.spell_hit or 0)
@@ -434,26 +444,32 @@ local function ScanAllGear()
 				if cached.set_hit and cached.set_hit_name and not SetBonus.hit[cached.set_hit_name] then
 					SetBonus.hit[cached.set_hit_name] = true
 					BCScache["gear"].hit = BCScache["gear"].hit + cached.set_hit
+					gearSets.hit = gearSets.hit + cached.set_hit
 				end
 				if cached.set_spell_hit and cached.set_spell_hit_name and not SetBonus.spellHit[cached.set_spell_hit_name] then
 					SetBonus.spellHit[cached.set_spell_hit_name] = true
 					BCScache["gear"].spell_hit = BCScache["gear"].spell_hit + cached.set_spell_hit
+					gearSets.spell_hit = gearSets.spell_hit + cached.set_spell_hit
 				end
 				if cached.set_ranged_crit and cached.set_ranged_crit_name and not SetBonus.rangedCrit[cached.set_ranged_crit_name] then
 					SetBonus.rangedCrit[cached.set_ranged_crit_name] = true
 					BCScache["gear"].ranged_crit = BCScache["gear"].ranged_crit + cached.set_ranged_crit
+					gearSets.ranged_crit = gearSets.ranged_crit + cached.set_ranged_crit
 				end
 				if cached.set_spell_crit and cached.set_spell_crit_name and not SetBonus.spellCrit[cached.set_spell_crit_name] then
 					SetBonus.spellCrit[cached.set_spell_crit_name] = true
 					BCScache["gear"].spell_crit = BCScache["gear"].spell_crit + cached.set_spell_crit
+					gearSets.spell_crit = gearSets.spell_crit + cached.set_spell_crit
 				end
 				if cached.set_spell_power and cached.set_spell_power_name and not SetBonus.spellPower[cached.set_spell_power_name] then
 					SetBonus.spellPower[cached.set_spell_power_name] = true
 					BCScache["gear"].damage_and_healing = BCScache["gear"].damage_and_healing + cached.set_spell_power
+					gearSets.damage_and_healing = gearSets.damage_and_healing + cached.set_spell_power
 				end
 				if cached.set_healing and cached.set_healing_name and not SetBonus.healingPower[cached.set_healing_name] then
 					SetBonus.healingPower[cached.set_healing_name] = true
 					BCScache["gear"].healing = BCScache["gear"].healing + cached.set_healing
+					gearSets.healing = gearSets.healing + cached.set_healing
 				end
 				if cached.set_casting and cached.set_casting_name and not SetBonus.mp5[cached.set_casting_name] then
 					SetBonus.mp5[cached.set_casting_name] = true
@@ -487,10 +503,9 @@ local function ScanAllGear()
 					end
 				end
 
-				EquippedItems[slot] = itemLink
 			end
-		else
-			EquippedItems[slot] = nil
+		elseif not GetInventoryItemTexture("player", slot) then
+			EquippedTooltips[slot] = { empty = true }
 		end
 	end
 
@@ -503,19 +518,24 @@ local function ScanAllGear()
 			if text then
 				if strfind(text, L["^Brilliant Wizard Oil"]) then
 					BCScache["gear"].damage_and_healing = BCScache["gear"].damage_and_healing + 36
+					gearEnchants.damage_and_healing = gearEnchants.damage_and_healing + 36
 					BCScache["gear"].spell_crit = BCScache["gear"].spell_crit + 1
 					break
 				elseif strfind(text, L["^Lesser Wizard Oil"]) then
 					BCScache["gear"].damage_and_healing = BCScache["gear"].damage_and_healing + 16
+					gearEnchants.damage_and_healing = gearEnchants.damage_and_healing + 16
 					break
 				elseif strfind(text, L["^Minor Wizard Oil"]) then
 					BCScache["gear"].damage_and_healing = BCScache["gear"].damage_and_healing + 8
+					gearEnchants.damage_and_healing = gearEnchants.damage_and_healing + 8
 					break
 				elseif strfind(text, L["^Wizard Oil"]) then
 					BCScache["gear"].damage_and_healing = BCScache["gear"].damage_and_healing + 24
+					gearEnchants.damage_and_healing = gearEnchants.damage_and_healing + 24
 					break
 				elseif strfind(text, L["^Brilliant Mana Oil"]) then
 					BCScache["gear"].healing = BCScache["gear"].healing + 25
+					gearEnchants.healing = gearEnchants.healing + 25
 					BCScache["gear"].mp5 = BCScache["gear"].mp5 + 12
 					break
 				elseif strfind(text, L["^Lesser Mana Oil"]) then
@@ -527,15 +547,12 @@ local function ScanAllGear()
 				end
 			end
 		end
-		-- Hunter gets more hit with Surefooted when dual wielding
-		if surefooted and OffhandHasWeapon() then
-			BCScache["gear"].hit = BCScache["gear"].hit + tonumber(surefooted)
-		end
 	end
 end
 
 -- Unified talent scanning
 local function ScanAllTalents()
+	twipe(PlayerTalents)
 	-- Reset talent cache values
 	for k in pairs(BCScache["talents"]) do BCScache["talents"][k] = 0 end
 
@@ -557,7 +574,8 @@ local function ScanAllTalents()
 	ResetTooltip()
 	for tab = 1, GetNumTalentTabs() do
 		for talent = 1, GetNumTalents(tab) do
-			local _, _, _, _, rank = GetTalentInfo(tab, talent)
+			local name, icon, _, _, rank = GetTalentInfo(tab, talent)
+			table.insert(PlayerTalents, { name = name, icon = icon, rank = rank or 0, tab = tab, index = talent })
 			if rank and rank > 0 then
 				BCS_Tooltip:ClearLines()
 				BCS_Tooltip:SetTalent(tab, talent)
@@ -566,11 +584,12 @@ local function ScanAllTalents()
 					if text then
 						if text == TOOLTIP_TALENT_NEXT_RANK then break end
 						local _, _, value, value1
+						BCS:ReadAdditionalTalentText(playerClass, text, BCScache.talents, TalentCache)
 
 						-- ===== MELEE HIT =====
 						-- Rogue
 						_, _, value = strfind(text, L["Increases your chance to hit with melee weapons by (%d)%%."])
-						if value then BCScache["talents"].hit = BCScache["talents"].hit + tonumber(value) end
+						if value then BCScache["talents"].melee_hit = BCScache["talents"].melee_hit + tonumber(value) end
 
 						-- Hunter
 						_, _, value, value1 = strfind(text, L["Increases hit chance by (%d+)%%, and by an additional (%d+)%% while dual wielding"])
@@ -582,20 +601,20 @@ local function ScanAllTalents()
 						-- Druid Natural Weapons / Paladin Precision
 						_, _, value = strfind(text, L["Also increases chance to hit with melee attacks and spells by (%d+)%%."])
 						if value then
-							BCScache["talents"].hit = BCScache["talents"].hit + tonumber(value)
+							BCScache["talents"].melee_hit = BCScache["talents"].melee_hit + tonumber(value)
 							BCScache["talents"].spell_hit = BCScache["talents"].spell_hit + tonumber(value)
 						end
 
 						_, _, value = strfind(text, L["Increases your chance to hit with melee attacks and spells by (%d+)%%."])
 						if value then
-							BCScache["talents"].hit = BCScache["talents"].hit + tonumber(value)
+							BCScache["talents"].melee_hit = BCScache["talents"].melee_hit + tonumber(value)
 							BCScache["talents"].spell_hit = BCScache["talents"].spell_hit + tonumber(value)
 						end
 
-						-- Shaman Elemental Devastation (proc)
+						-- Shaman Elemental Devastation (passive)
 						_, _, value = strfind(text, L["Increases your chance to hit with spells and melee attacks by (%d+)%%"])
 						if value then
-							BCScache["talents"].hit = BCScache["talents"].hit + tonumber(value)
+							BCScache["talents"].melee_hit = BCScache["talents"].melee_hit + tonumber(value)
 							BCScache["talents"].spell_hit = BCScache["talents"].spell_hit + tonumber(value)
 						end
 
@@ -658,10 +677,6 @@ local function ScanAllTalents()
 						end
 
 						-- ===== HASTE =====
-						-- Priest Mental Strength
-						_, _, value = strfind(text, L["Increases your total intellect by %d+%% and your spell casting speed by (%d+)%%"])
-						if value then BCScache["talents"].spell_haste = BCScache["talents"].spell_haste + tonumber(value) end
-
 						-- Paladin Vengeful Strikes
 						_, _, value = strfind(text, L["Zeal increases your attack and casting speed by an additional (%d+)%% per stack"])
 						if value then vengefulStrikes = tonumber(value) end
@@ -798,6 +813,18 @@ local function ScanAllTalents()
 				end
 			end
 		end
+	end
+	-- Known icons can recover these ranks when a translated tooltip has no
+	-- registered text pattern. Keep an explicit tooltip result when available.
+	local class = playerClass
+	if class == "MAGE" and TalentCache.mage_arcane_spells == 0 then
+		TalentCache.mage_arcane_spells = BCS:RankInScan(PlayerTalents, "Arcane Impact", "spell_nature_wispsplode") * 2
+	elseif class == "PRIEST" and not spiritualGuidance then
+		local rank = BCS:RankInScan(PlayerTalents, "Spiritual Guidance", "spell_holy_spiritualguidence")
+		if rank > 0 then spiritualGuidance = rank * 5 end
+	elseif class == "ROGUE" and BCScache.talents.haste == 0 then
+		local rank = BCS:RankInScan(PlayerTalents, "Blade Rush", "ability_warrior_weaponmastery")
+		BCScache.talents.haste = ({ 2, 5 })[rank] or 0
 	end
 end
 
@@ -1137,6 +1164,8 @@ end
 
 -- Unified aura scanning
 local function ScanAllAuras()
+	auraScanReady = true
+	twipe(PlayerBuffLines)
 	-- Reset aura cache values
 	for k in pairs(BCScache["auras"]) do BCScache["auras"][k] = 0 end
 
@@ -1168,6 +1197,7 @@ local function ScanAllAuras()
 			local text = GetTooltipLine(line)
 			if text then
 				AuraCache.buffs[text] = (AuraCache.buffs[text] or 0) + 1
+				if line > 1 then PlayerBuffLines[text] = (PlayerBuffLines[text] or 0) + 1 end
 			end
 		end
 	end
@@ -1240,18 +1270,38 @@ end
 
 -- Run all scans based on dirty flags
 function BCS:RunScans()
-	if BCS.needScanGear then
-		ScanAllGear()
+	local talents, gear, auras = self.needScanTalents, self.needScanGear, self.needScanAuras
+	self.needScanTalents, self.needScanGear, self.needScanAuras = false, false, false
+	if talents then ScanAllTalents() end
+	if gear or talents then ScanAllGear() end
+	if auras or talents then ScanAllAuras() end
+	if self.needScanSkills then
+		self:GetMHWeaponSkill()
+		self:GetOHWeaponSkill()
+		self:GetRangedWeaponSkill()
+		self.needScanSkills = false
 	end
-	if BCS.needScanTalents then
-		ScanAllTalents()
+	if gear or talents or auras then
+		scanRevision = scanRevision + 1
+		for listener in pairs(scanListeners) do listener(scanRevision) end
 	end
-	if BCS.needScanGear then
-		ScanAllGear()
-	end
-	if BCS.needScanAuras then
-		ScanAllAuras()
-	end
+end
+
+function BCS:RegisterPlayerScanListener(listener)
+	if type(listener) == "function" then scanListeners[listener] = true end
+end
+
+function BCS:UnregisterPlayerScanListener(listener)
+	scanListeners[listener] = nil
+end
+
+-- The returned tables are read-only views valid until the next scan.
+function BCS:GetPlayerScanSnapshot()
+	self:RunScans()
+	return {
+		version = 1, revision = scanRevision, equipment = EquippedTooltips,
+		buffs = PlayerBuffLines, talents = PlayerTalents,
+	}
 end
 
 -- Expose scan functions for external use
@@ -1282,9 +1332,7 @@ function BCS:GetPlayerAura(searchText, auraType)
 	local cache = auraType == "HARMFUL" and AuraCache.debuffs or AuraCache.buffs
 
 	-- Check if we have any cached auras (if not, we need to scan first)
-	local hasCache = false
-	for _ in pairs(cache) do hasCache = true; break end
-	if not hasCache then
+	if not auraScanReady then
 		-- Fallback to direct scan if cache is empty
 		ResetTooltip()
 		if not auraType then
@@ -1382,9 +1430,14 @@ function BCS:GetPlayerAura(searchText, auraType)
 	return nil
 end
 
+local function GetConditionalMeleeHit()
+	if surefooted and OffhandHasWeapon() then return surefooted end
+	return 0
+end
+
 function BCS:GetHitRating(hitOnly)
 	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
-	local hit = BCScache["talents"].hit + BCScache["gear"].hit + BCScache["auras"].hit
+	local hit = BCScache["talents"].hit + BCScache["gear"].hit + BCScache["auras"].hit + BCScache["talents"].melee_hit + GetConditionalMeleeHit()
 	if not hitOnly then
 		hit = hit - BCScache["auras"].hit_debuff
 		if hit < 0 then
@@ -1396,13 +1449,34 @@ function BCS:GetHitRating(hitOnly)
 	end
 end
 
-function BCS:GetRangedHitRating()
-	-- All scanning now done by ScanAllGear
-	local ranged_hit = BCS:GetHitRating(true) + BCScache["gear"].ranged_hit - BCScache["auras"].hit_debuff
-	if ranged_hit < 0 then
-		ranged_hit = 0
+local function GetRangedWeaponType()
+	local itemLink = GetInventoryItemLink("player", 18)
+	local _, _, itemID = strfind(itemLink or "", "item:(%d+)")
+	if itemID then
+		local _, _, _, _, _, subType = GetItemInfo(tonumber(itemID))
+		if subType == "Baguettes" then return "Wands" end
+		if subType == "Arcs" then return "Bows" end
+		return subType
 	end
-	return ranged_hit
+end
+
+local function WandTalentHit()
+	if BCScache.talents.wand_hit == 0 then return 0 end
+	local weaponType = GetRangedWeaponType()
+	if weaponType == "Wands" or (playerClass == "PRIEST" and weaponType == "Bows") then
+		return BCScache.talents.wand_hit
+	end
+	return 0
+end
+
+function BCS:GetRangedHitRating()
+	local talents, gear, auras = BCScache.talents, BCScache.gear, BCScache.auras
+	local hit = talents.hit + gear.hit + gear.ranged_hit + auras.hit - auras.hit_debuff
+	return math.max(0, hit + WandTalentHit())
+end
+
+function BCS:GetOffhandHitBonus()
+	return BCScache.talents.offhand_hit
 end
 
 function BCS:GetSpellHitRating()
@@ -1442,51 +1516,21 @@ function BCS:GetCritChance()
 	return crit
 end
 
+-- Tortoise GetMeleeCritFromAgility and UpdateCritPercentage.
+local rangedCritFromAgility = {
+	DRUID = { 4.6, 20, 0.9 }, PALADIN = { 4.6, 20, 0.7 }, SHAMAN = { 4.6, 20, 1.7 },
+	MAGE = { 12.9, 20, 3.2 }, PRIEST = { 11, 20, 3 }, WARLOCK = { 8.4, 20, 2 },
+	ROGUE = { 2.2, 29, 0 }, HUNTER = { 3.5, 53, 0 }, WARRIOR = { 3.9, 20, 0 },
+}
+
 function BCS:GetRangedCritChance()
-	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
-	-- values from vmangos core
-	local crit = 0
+	local coefficients = rangedCritFromAgility[playerClass]
+	if not coefficients then return 0 end
 	local _, agility = UnitStat("player", 2)
-	local vallvl1 = 0
-	local vallvl60 = 0
-	local classrate = 0
-
-	if playerClass == "MAGE" then
-		vallvl1 = 12.9
-		vallvl60 = 20
-	elseif playerClass == "ROGUE" then
-		vallvl1 = 2.2
-		vallvl60 = 29
-	elseif playerClass == "HUNTER" then
-		vallvl1 = 3.5
-		vallvl60 = 53
-	elseif playerClass == "PRIEST" then
-		vallvl1 = 11
-		vallvl60 = 20
-	elseif playerClass == "WARLOCK" then
-		vallvl1 = 8.4
-		vallvl60 = 20
-	elseif playerClass == "WARRIOR" then
-		vallvl1 = 3.9
-		vallvl60 = 20
-	else
-		return crit
-	end
-
-	classrate = vallvl1 * (60 - UnitLevel("player")) / 59 + vallvl60 * (UnitLevel("player") - 1) / 59
-	crit = agility / classrate
-
-	if playerClass == "MAGE" then
-		crit = crit + 3.2
-	elseif playerClass == "PRIEST" then
-		crit = crit + 3
-	elseif playerClass == "WARLOCK" then
-		crit = crit + 2
-	end
-
-	crit = crit + BCScache["gear"].ranged_crit + BCScache["talents"].ranged_crit + BCScache["auras"].ranged_crit
-
-	return crit
+	local level = UnitLevel("player")
+	local divisor = (coefficients[1] * (60 - level) + coefficients[2] * (level - 1)) / 59
+	return coefficients[3] + agility / divisor
+		+ BCScache.gear.ranged_crit + BCScache.talents.ranged_crit + BCScache.auras.ranged_crit
 end
 
 function BCS:GetSpellCritChance()
@@ -1494,8 +1538,9 @@ function BCS:GetSpellCritChance()
 	local spellCrit = 0
 	local _, intellect = UnitStat("player", 4)
 
-	-- values from vmangos core
+	-- Tortoise WoW Player::GetSpellCritFromIntellect, core 48cb227.
 	local playerLevel = UnitLevel("player")
+	if not playerLevel or playerLevel <= 0 or not intellect then return 0 end
 	if playerClass == "MAGE" then
 		spellCrit = 3.7 + intellect / (14.77 + .65 * playerLevel)
 	elseif playerClass == "WARLOCK" then
@@ -1508,6 +1553,8 @@ function BCS:GetSpellCritChance()
 		spellCrit = 3.54 + intellect / (11.51 + .8 * playerLevel)
 	elseif playerClass == "PALADIN" then
 		spellCrit = 3.7 + intellect / (14.77 + .65 * playerLevel)
+	else
+		spellCrit = intellect / (10 * playerLevel)
 	end
 
 	spellCrit = spellCrit + BCScache["talents"].spell_crit + BCScache["gear"].spell_crit + BCScache["auras"].spell_crit
@@ -1561,7 +1608,7 @@ function BCS:GetSpellCritFromClass(class)
 		return lightningBolt, chainLightning,
 			TalentCache.shaman_lightning_shield,
 			fireFrost,
-			TalentCache.shaman_healing_spells, 0
+			TalentCache.shaman_healing_spells, TalentCache.shaman_instant_spells
 
 	else
 		return 0, 0, 0, 0, 0, 0
@@ -1691,6 +1738,7 @@ function BCS:GetManaRegen()
 	end
 
 	local casting = BCScache["auras"].casting + BCScache["talents"].casting + BCScache["gear"].casting + BCS:GetArcaneMeditationBonus()
+	if castingFromAura then casting = casting + tonumber(castingFromAura) end
 	local mp5 = BCScache["auras"].mp5 + BCScache["gear"].mp5
 
 	if TalentCache.water_shield_mp5 > 0 and AuraCache.waterShieldStacks > 0 then
@@ -1803,7 +1851,7 @@ function BCS:GetRangedWeaponSkill()
 	end
 
 	local itemType = BCS:GetItemTypeForSlot("RangedSlot")
-	BCScache["skills"].ranged = BCS:GetWeaponSkillForWeaponType(itemType)
+	BCScache["skills"].ranged = itemType and BCS:GetWeaponSkillForWeaponType(itemType) or 0
 
 	return BCScache["skills"].ranged
 end
@@ -1893,18 +1941,129 @@ function BCS:GetArmorPen()
 		end
 	end
 
-	return BCScache["gear"].armor_pen + BCScache["auras"].armor_pen + talentArmorPen, talentArmorPen
+	return BCScache["gear"].armor_pen + BCScache["auras"].armor_pen + talentArmorPen + BCScache.talents.armor_pen, talentArmorPen + BCScache.talents.armor_pen
 end
 
 function BCS:GetSpellPen()
 	-- All scanning now done by ScanAllGear
-	return BCScache["gear"].spell_pen
+	return BCScache["gear"].spell_pen + BCScache.talents.spell_pen
 end
+
+-- Unmodified, standing, out-of-combat regeneration per five seconds.
+local healthRegenFromSpirit = {
+	DRUID = { 0.11, 1 }, HUNTER = { 0.43, -5.5 }, MAGE = { 0.11, 1 },
+	PALADIN = { 0.25, 0 }, PRIEST = { 0.15, 1.4 }, ROGUE = { 0.84, -13 },
+	SHAMAN = { 0.28, -3.6 }, WARLOCK = { 0.12, 1.5 }, WARRIOR = { 1.26, -22.6 },
+}
 
 function BCS:GetHPRegen()
-	-- "Regenerate (%d+) health every 5 sec."
-	-- "Increases your movement speed by 15% and restores 60 Health per 5 sec. Half of this effect is granted to allies within 30 yards."
-	-- "Equip: Restores 16 health per 5 sec."
-	-- "Set: Restores 8 health per 5 sec."
+	local coefficients = healthRegenFromSpirit[playerClass]
+	if not coefficients then return 0 end
+	local _, spirit = UnitStat("player", 5)
+	return math.max(0, spirit * coefficients[1] + coefficients[2]) * 2.5
 end
 
+function BCS:GetRangedCritTotal()
+	if UnitHasRelicSlot("player") or not GetInventoryItemLink("player", 18) then return nil end
+	local crit = self:GetRangedCritChance()
+	local skill = self:GetRangedWeaponSkill()
+	if skill and skill > 0 then
+		local difference = skill - UnitLevel("player") * 5
+		crit = crit + difference * 0.04
+	end
+	return math.max(0, crit)
+end
+
+-- Entries separate contributions already measured by the scanner from the
+-- remainder supplied by base stats, weapon skill or the final cap.
+function BCS:GetStatBreakdown(stat, school)
+	local gear, talents, auras = BCScache.gear, BCScache.talents, BCScache.auras
+	local total, equipment, learned, active
+	if stat == "TOHIT" then
+		total = self:GetHitRating()
+		equipment, learned, active = gear.hit, talents.hit + talents.melee_hit + GetConditionalMeleeHit(), auras.hit - auras.hit_debuff
+	elseif stat == "RANGEDHIT" then
+		total = self:GetRangedHitRating()
+		equipment, learned, active = gear.hit + gear.ranged_hit, talents.hit, auras.hit - auras.hit_debuff
+		learned = learned + WandTalentHit()
+	elseif stat == "SPELLTOHIT" then
+		total = self:GetSpellHitRating()
+		equipment, learned, active = gear.spell_hit, talents.spell_hit, auras.spell_hit
+	elseif stat == "SPELLCRIT" then
+		total = self:GetSpellCritChance()
+		equipment, learned, active = gear.spell_crit, talents.spell_crit, auras.spell_crit
+	elseif stat == "DETARRES" then
+		total = self:GetSpellPen()
+		equipment, learned, active = gear.spell_pen, talents.spell_pen, 0
+	elseif stat == "ARMORPEN" then
+		total, learned = self:GetArmorPen()
+		equipment, active = gear.armor_pen, auras.armor_pen
+	elseif stat == "RANGEDCRIT" then
+		total = self:GetRangedCritTotal()
+		equipment, learned, active = gear.ranged_crit, talents.ranged_crit, auras.ranged_crit
+	elseif stat == "HEAL" then
+		local spellPower = self:GetSpellPower()
+		local healing, treeBonus = self:GetHealingPower()
+		local tree = math.max(treeBonus or 0, self.partyTreeHealing or 0)
+		total = spellPower + healing + tree
+		equipment, active = gear.damage_and_healing + gear.healing, auras.damage_and_healing + auras.healing + tree
+	elseif stat == "DMG" then
+		local spellPower, _, _, damageOnly = self:GetSpellPower()
+		local schoolKey = school and string.lower(school)
+		local gearSchool = schoolKey and gear[schoolKey] or 0
+		local auraSchool = schoolKey and auras[schoolKey] or 0
+		total = spellPower + damageOnly + gearSchool + auraSchool
+		equipment = gear.damage_and_healing + gear.only_damage + gearSchool
+		active = auras.damage_and_healing + auras.only_damage + auraSchool
+	end
+	if total == nil then return nil end
+	learned = learned or (total - equipment - active)
+	local sets, enchants = 0, 0
+	if stat == "TOHIT" or stat == "RANGEDHIT" then
+		sets = gearSets.hit
+	elseif stat == "RANGEDCRIT" then
+		sets, enchants = gearSets.ranged_crit, gearEnchants.ranged_crit
+	elseif stat == "SPELLTOHIT" then
+		sets = gearSets.spell_hit
+	elseif stat == "SPELLCRIT" then
+		sets = gearSets.spell_crit
+	elseif stat == "HEAL" or stat == "DMG" then
+		sets, enchants = gearSets.damage_and_healing, gearEnchants.damage_and_healing
+		if stat == "HEAL" then
+			sets = sets + gearSets.healing
+			enchants = enchants + gearEnchants.healing
+		end
+	end
+	return { total = total, equipment = equipment - sets - enchants, sets = sets,
+		enchants = enchants, talents = learned, auras = active,
+		other = total - equipment - learned - active }
+end
+
+BCS.StatBreakdownLabels = {
+	{ "equipment", "Equipment" }, { "sets", "Set bonuses" },
+	{ "enchants", "Identified enchants" }, { "talents", "Talents" },
+	{ "auras", "Auras" }, { "other", "Base stats and adjustments" },
+}
+
+function BCS:PrintRangedCritScan(printLine)
+	self:RunScans()
+	local item = EquippedTooltips[18]
+	if not item or item.empty then printLine("No ranged weapon equipped."); return end
+	printLine(item.link)
+	for line = 2, item.lineCount or 0 do
+		local text = item.lines[line]
+		if text then printLine(text .. " => " .. (self:ReadRangedCritLine(text, true) or 0) .. "%") end
+	end
+	local _, _, id = string.find(item.link, "item:%d+:(%d+)")
+	printLine("Enchant ID: " .. (id or "?") .. "; weapon crit: " .. ((item.stats and item.stats.ranged_crit) or 0) .. "%")
+	local detail = self:GetStatBreakdown("RANGEDCRIT")
+	if detail then
+		printLine(string.format("Ranged crit: %.2f%% (equipment %.2f, talents %.2f, auras %.2f, base and adjustments %.2f)",
+			detail.total, detail.equipment, detail.talents, detail.auras, detail.other))
+	end
+end
+
+SLASH_BCSRANGEDCRIT1 = "/bcsrangedcrit"
+SlashCmdList.BCSRANGEDCRIT = function()
+	BCS:PrintRangedCritScan(function(text) DEFAULT_CHAT_FRAME:AddMessage(text) end)
+end
