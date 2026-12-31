@@ -845,6 +845,15 @@ local DebuffTextParseCache = {}
 -- Parse a single buff text line and return a table of found stats
 -- Returns false if no stats found, or a table of {stat_key = value}
 local function ParseBuffText(text)
+	local _, _, perceptionCrit = strfind(text, "spell and physical critical strike chance is increased by (%d+)%%")
+	if not perceptionCrit then
+		_, _, perceptionCrit = strfind(text, "物理和法术致命一击几率提高(%d+)%%")
+	end
+	if perceptionCrit then
+		local bonus = tonumber(perceptionCrit)
+		return { spell_crit = bonus, ranged_crit = bonus }
+	end
+
 	local result = {}
 	local found = false
 	local _, _, value, value2
